@@ -6,7 +6,16 @@ My skills, agents, hooks and prompts for AI coding tools.
 
 | Item | Type | What it does | Status |
 | --- | --- | --- | --- |
-| [context-audit](docs/context-audit.md) | Skill | Finds what bloats an agent's context | Skill and measuring script written; no installer; not yet run in any tool. Claude Code, Copilot and Antigravity: written from their docs |
+| [context-audit](docs/context-audit.md) | Skill | Finds what bloats an agent's context | Skill, measuring script and installer written; not yet run in any tool. Claude Code, Copilot and Antigravity: written from their docs |
+
+## Install
+
+Previews by default; `--apply` makes the changes. See [install](docs/install.md) for tool
+support, updates and removal.
+
+```bash
+python install/install.py --tool claude
+```
 
 ## context-audit: measure
 
