@@ -22,6 +22,12 @@ TOOLS = ("claude", "copilot", "antigravity")
 STATES = ("always", "conditional", "on_demand", "not_loaded", "unknown")
 CHARS_PER_TOKEN = 4
 RULE_FILE_LIMIT = 24_000
+IMPORT_DEPTH = 4
+
+# Any of these in the repository or above it stops Claude Code reading AGENTS.md.
+CLAUDE_MD_FILES = ("CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md")
+# Keys of the "Project instructions" setting; the second is the pre-v2.1.285 ID.
+AGENTS_MD_PLUGINS = ("cc-plugin-agents-md@builtin", "agents-md@builtin")
 
 # (scope, folder, load behaviour). "listed" means name and description are always loaded.
 SKILL_FOLDERS = {
@@ -245,14 +251,67 @@ class Audit:
     def scan_instructions(self):
         getattr(self, f"{self.tool}_instructions")()
 
+    def instruction_mode(self):
+        """The "Project instructions" setting. Repository settings are ignored for it."""
+        data = self.json_config(self.roots["home"] / ".claude/settings.json")
+        for plugin in AGENTS_MD_PLUGINS:
+            try:
+                return data["pluginConfigs"][plugin]["options"]["instructionFiles"]
+            except (KeyError, TypeError):
+                pass
+        return "claude-md-or-agents-md"
+
+    def claude_md_files(self):
+        """CLAUDE.md files in the repository and above that count against AGENTS.md."""
+        repo = self.roots["repo"].resolve()
+        # The user's own file does not count, even when the repository is under it.
+        user_files = {(home.resolve() / ".claude/CLAUDE.md")
+                      for home in (self.roots["home"], Path.home())}
+        candidates = (folder / name for folder in (repo, *repo.parents)
+                      for name in CLAUDE_MD_FILES)
+        return [p for p in candidates if p.is_file() and p not in user_files]
+
+    def imports(self, path, target, depth=IMPORT_DEPTH):
+        """Whether `path` is `target`, or reaches it through `@path` imports."""
+        if path.resolve() == target:
+            return True
+        text = self.read(path) if depth else None
+        if text is None:
+            return False
+        # Imports in code and HTML comments are not followed.
+        text = re.sub(r"^(```|~~~).*?^\1|`[^`\n]*`|<!--.*?-->", "", text,
+                      flags=re.DOTALL | re.MULTILINE)
+        # A backslash escapes a space in a path.
+        for name in re.findall(r"(?<!\S)@((?:\\ |\S)+)", text):
+            name = name.replace("\\ ", " ").rstrip(".,;:!?)")
+            if name.startswith("~/"):
+                found = self.roots["home"] / name[2:]
+            else:
+                found = path.parent / name
+            if found.is_file() and self.imports(found, target, depth - 1):
+                return True
+        return False
+
+    def agents_md_state(self):
+        mode = self.instruction_mode()
+        if mode == "managed-only":
+            return "not_loaded"
+        if mode == "claude-md-and-agents-md":
+            return "always"
+        blockers = self.claude_md_files()
+        if mode != "claude-md" and not blockers:
+            return "always"
+        target = (self.roots["repo"] / "AGENTS.md").resolve()
+        imported = any(self.imports(path, target) for path in blockers)
+        return "always" if imported else "not_loaded"
+
     def claude_instructions(self):
-        has_claude_md = (self.roots["repo"] / "CLAUDE.md").is_file()
-        self.instruction("repo", "AGENTS.md",
-                         fixed("unknown" if has_claude_md else "always"))
+        if (self.roots["repo"] / "AGENTS.md").is_file():
+            self.instruction("repo", "AGENTS.md", fixed(self.agents_md_state()))
         self.instruction("repo", "CLAUDE.md", fixed("always"))
         self.instruction("home", ".claude/CLAUDE.md", fixed("always"))
         for scope in ("repo", "home"):
-            self.instruction(scope, ".claude/rules/**/*.md", fixed("unknown"))
+            self.instruction(scope, ".claude/rules/**/*.md", paths_state)
 
     def copilot_instructions(self):
         self.instruction("repo", "AGENTS.md", fixed("always"))
@@ -310,11 +369,17 @@ def fixed(state):
     return classify
 
 
+def paths_state(fields, size):
+    return ("conditional" if "paths" in fields else "always"), size
+
+
 def apply_to_state(fields, size):
     pattern = fields.get("applyTo", "")
     if not pattern:
         return "on_demand", 0
-    return ("always" if pattern in ("*", "**", "**/*") else "conditional"), size
+    everything = any(part.strip() in ("*", "**", "**/*")
+                     for part in pattern.split(","))
+    return ("always" if everything else "conditional"), size
 
 
 def trigger_state(fields, size):
@@ -323,7 +388,7 @@ def trigger_state(fields, size):
         return "always", size
     if trigger == "model_decision" and fields.get("description"):
         return "always", len(fields["description"])
-    if trigger == "glob" and fields.get("globs"):
+    if trigger == "glob" and (fields.get("globs") or fields.get("glob")):
         return "conditional", size
     if trigger == "manual":
         return "on_demand", 0

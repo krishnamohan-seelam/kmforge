@@ -6,7 +6,7 @@ My skills, agents, hooks and prompts for AI coding tools.
 
 | Item | Type | What it does | Status |
 | --- | --- | --- | --- |
-| [context-audit](docs/context-audit.md) | Skill | Finds what bloats an agent's context | Measuring script works; skill and installer not built |
+| [context-audit](docs/context-audit.md) | Skill | Finds what bloats an agent's context | Skill and measuring script written; no installer; not yet run in any tool. Claude Code, Copilot and Antigravity: written from their docs |
 
 ## context-audit: measure
 

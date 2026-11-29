@@ -127,6 +127,10 @@ def test_agents_folder_is_not_loaded_by_claude(dirs):
     [
         ('applyTo: "**"', "always"),
         ('applyTo: "**/*.py"', "conditional"),
+        ('applyTo: "**/*.py, **"', "always"),
+        ('applyTo: "**,docs/**"', "always"),
+        ('applyTo: "**/*.{ts,tsx}"', "conditional"),
+        ('applyTo: "src/**, docs/**"', "conditional"),
         ("description: d", "on_demand"),
     ],
 )
@@ -142,6 +146,8 @@ def test_copilot_instruction_states(dirs, header, state):
     [
         ("---\ntrigger: always_on\n---\nr", "always"),
         ("---\ntrigger: glob\nglobs: '*.py'\n---\nr", "conditional"),
+        ("---\ntrigger: glob\nglob: '*.py'\n---\nr", "conditional"),
+        ("---\ntrigger: glob\n---\nr", "not_loaded"),
         ("---\ntrigger: manual\n---\nr", "on_demand"),
         ("no header", "not_loaded"),
         ("---\ntrigger: alwaysOn\n---\nr", "not_loaded"),
@@ -169,6 +175,135 @@ def test_totals_separate_always_from_conditional(dirs):
     totals = measure.audit("copilot", repo, home)["totals"]
     assert totals["always"] == {"count": 1, "loaded_chars": 400, "est_tokens": 100}
     assert totals["conditional"]["count"] == 1
+
+
+# Claude: AGENTS.md
+
+def agents_state(repo, home):
+    report = measure.audit("claude", repo, home)
+    return find(report, "AGENTS.md", "instruction")["state"]
+
+
+def instruction_setting(root, value, name="settings.json", plugin="cc-plugin-agents-md"):
+    config = {f"{plugin}@builtin": {"options": {"instructionFiles": value}}}
+    write(root, f".claude/{name}", json.dumps({"pluginConfigs": config}))
+
+
+def test_agents_md_is_loaded_when_no_claude_md_exists(dirs):
+    repo, home = dirs
+    write(repo, "AGENTS.md", "rules")
+    write(home, ".claude/CLAUDE.md", "mine")
+    assert agents_state(repo, home) == "always"
+
+
+@pytest.mark.parametrize(
+    "blocker",
+    ["repo/CLAUDE.md", "repo/.claude/CLAUDE.md", "repo/CLAUDE.local.md",
+     "CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"],
+)
+def test_a_claude_file_here_or_above_stops_agents_md(dirs, tmp_path, blocker):
+    repo, home = dirs
+    write(repo, "AGENTS.md", "rules")
+    write(tmp_path, blocker, "other")
+    assert agents_state(repo, home) == "not_loaded"
+
+
+def test_user_claude_md_does_not_count_for_a_repo_inside_the_profile(tmp_path):
+    home = tmp_path / "home"
+    repo = home / "work" / "repo"
+    write(repo, "AGENTS.md", "rules")
+    write(home, ".claude/CLAUDE.md", "mine")
+    assert agents_state(repo, home) == "always"
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"CLAUDE.md": "@AGENTS.md\n"},
+        {".claude/CLAUDE.md": "See @../AGENTS.md.\n"},
+        {"CLAUDE.md": "@docs/more.md\n", "docs/more.md": "@../AGENTS.md\n"},
+    ],
+)
+def test_imported_agents_md_is_loaded(dirs, files):
+    repo, home = dirs
+    write(repo, "AGENTS.md", "rules")
+    for path, text in files.items():
+        write(repo, path, text)
+    assert agents_state(repo, home) == "always"
+
+
+def test_import_path_with_an_escaped_space(dirs):
+    repo, home = dirs
+    write(repo, "AGENTS.md", "rules")
+    write(repo, "CLAUDE.md", "@my\\ docs/a.md\n")
+    write(repo, "my docs/a.md", "@../AGENTS.md\n")
+    assert agents_state(repo, home) == "always"
+
+
+def test_import_through_the_profile_folder(dirs):
+    repo, home = dirs
+    write(repo, "AGENTS.md", "rules")
+    write(repo, "CLAUDE.md", "@~/shared.md\n")
+    write(home, "shared.md", "@../repo/AGENTS.md\n")
+    assert agents_state(repo, home) == "always"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Read AGENTS.md first.", "<!-- @AGENTS.md -->","Use `@AGENTS.md` to import.",
+     "```\n@AGENTS.md\n```\n", "@other/AGENTS.md"],
+)
+def test_mention_that_is_not_an_import_does_not_load_agents_md(dirs, text):
+    repo, home = dirs
+    write(repo, "AGENTS.md", "rules")
+    write(repo, "CLAUDE.md", text)
+    assert agents_state(repo, home) == "not_loaded"
+
+
+@pytest.mark.parametrize("plugin", ["cc-plugin-agents-md", "agents-md"])
+@pytest.mark.parametrize(
+    "value, claude_md, state",
+    [
+        ("claude-md-and-agents-md", "other", "always"),
+        ("claude-md", None, "not_loaded"),
+        ("claude-md", "@AGENTS.md", "always"),
+        ("managed-only", "@AGENTS.md", "not_loaded"),
+    ],
+)
+def test_project_instructions_setting(dirs, plugin, value, claude_md, state):
+    repo, home = dirs
+    write(repo, "AGENTS.md", "rules")
+    if claude_md:
+        write(repo, "CLAUDE.md", claude_md)
+    instruction_setting(home, value, plugin=plugin)
+    assert agents_state(repo, home) == state
+
+
+@pytest.mark.parametrize("name", ["settings.json", "settings.local.json"])
+def test_project_instructions_setting_is_ignored_in_repo_files(dirs, name):
+    repo, home = dirs
+    write(repo, "AGENTS.md", "rules")
+    instruction_setting(repo, "claude-md", name)
+    assert agents_state(repo, home) == "always"
+
+
+# Claude: rules
+
+@pytest.mark.parametrize("scope", [0, 1])
+@pytest.mark.parametrize(
+    "text, state",
+    [
+        ("no header", "always"),
+        ("---\ndescription: d\n---\nr", "always"),
+        ('---\npaths:\n  - "src/**"\n---\nr', "conditional"),
+        ('---\npaths:\n- "src/**"\n---\nr', "conditional"),
+        ('---\npaths: "src/**"\n---\nr', "conditional"),
+    ],
+)
+def test_claude_rule_states(dirs, scope, text, state):
+    write(dirs[scope], ".claude/rules/sub/r.md", text)
+    item = find(measure.audit("claude", *dirs), "r.md", "instruction")
+    assert (item["state"], item["loaded_chars"]) == (state, len(text))
 
 
 # duplicates
