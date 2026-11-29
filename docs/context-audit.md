@@ -23,7 +23,7 @@ python skills/context-audit/scripts/measure.py --tool claude --repo <path>
 | --- | --- | --- | --- |
 | S1 | Tests, then `measure.py` | Tests pass for sizes, hidden skills, header parsing, duplicates, no secret output, no file changes | done |
 | S2 | `SKILL.md` and `references/{claude-code,copilot,antigravity}.md` | Format is valid; each tool claim is cited or marked observed or unknown; the script's coverage gaps are stated | done |
-| S3 | Repo-wide installer in `install/` with preview mode (Windows junctions or copies) | Never silently overwrites; tests pass in temporary folders | todo |
+| S3 | Repo-wide [installer](install.md) in `install/` with preview mode (Windows junctions or copies) | Never silently overwrites; tests pass in temporary folders | done |
 | S4 | Read-only audit in all three tools | Each finds and runs the skill, none lists it twice, junctions work | todo |
 
 Decided 2026-11-29: S3 installs the skill personally (in the user profile), not per repo.
